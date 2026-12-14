@@ -4,9 +4,10 @@ import { data } from './data/resource';
 import { storage } from './storage/resource';
 import { checkout } from './functions/checkout/resource';
 import { stripeWebhook } from './functions/orders/resource';
+import { merchantOrders, paidOrdersIndex } from './functions/merchant-orders/resource';
 import { HttpApi, HttpMethod } from 'aws-cdk-lib/aws-apigatewayv2';
 import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
-import { AttributeType, BillingMode, Table } from 'aws-cdk-lib/aws-dynamodb';
+import { AttributeType, BillingMode, ProjectionType, Table } from 'aws-cdk-lib/aws-dynamodb';
 
 /**
  * @see https://docs.amplify.aws/react/build-a-backend/ to add storage, functions, and more
@@ -17,6 +18,7 @@ const backend = defineBackend({
   storage,
   checkout,
   stripeWebhook,
+  merchantOrders,
 });
 
 const products = backend.data.resources.tables.Product;
@@ -29,6 +31,21 @@ const orders = new Table(scope, 'PaidOrders', {
   partitionKey: { name: 'id', type: AttributeType.STRING },
   billingMode: BillingMode.PAY_PER_REQUEST,
 });
+// Use fields already present on paid orders. The index never contains addresses.
+orders.addGlobalSecondaryIndex({
+  indexName: paidOrdersIndex,
+  partitionKey: { name: 'status', type: AttributeType.STRING },
+  sortKey: { name: 'paidAt', type: AttributeType.STRING },
+  projectionType: ProjectionType.INCLUDE,
+  nonKeyAttributes: ['currency', 'totalCents', 'testMode'],
+});
+orders.grant(
+  backend.merchantOrders.resources.lambda,
+  'dynamodb:Query',
+  'dynamodb:GetItem'
+);
+backend.merchantOrders.addEnvironment('ORDERS_TABLE', orders.tableName);
+backend.merchantOrders.addEnvironment('ORDERS_INDEX', paidOrdersIndex);
 orders.grant(
   backend.stripeWebhook.resources.lambda,
   'dynamodb:GetItem',

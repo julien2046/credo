@@ -123,6 +123,33 @@ export type CheckoutQuote = {
   paymentEnabled: boolean;
 };
 
+export type OrderSummary = {
+  id: string;
+  reference: string;
+  paidAt: string;
+  totalCents: number;
+  currency: string;
+  testMode: boolean;
+};
+
+export type OrderDetails = {
+  id: string;
+  currency: string;
+  subtotalCents: number;
+  deliveryCents: number;
+  totalCents: number;
+  lines: { name: string; quantity: number; unitCents: number }[];
+  shipping: {
+    name: string;
+    line1: string;
+    line2?: string | null;
+    city: string;
+    province: string;
+    postalCode: string;
+    country: string;
+  };
+};
+
 export type DataClient = {
   mutations: {
     startTestCheckout: (input: {
@@ -130,6 +157,14 @@ export type DataClient = {
     }, options: QueryOptions) => CreateResult<string>;
   };
   queries: {
+    listMerchantOrders: (
+      input: { nextToken: string | null },
+      options: { authMode: 'userPool' }
+    ) => CreateResult<{ items: OrderSummary[]; nextToken: string | null }>;
+    getMerchantOrder: (
+      input: { id: string },
+      options: { authMode: 'userPool' }
+    ) => CreateResult<OrderDetails>;
     quoteCheckout: (input: { cart: string; postalCode: string }, options: QueryOptions) => CreateResult<CheckoutQuote>;
     listPublicCategoryPage: (
       input: { nextToken?: string | null },

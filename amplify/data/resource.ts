@@ -1,8 +1,55 @@
 import { type ClientSchema, a, defineData } from '@aws-amplify/backend';
 import { checkout } from '../functions/checkout/resource';
+import { merchantOrders } from '../functions/merchant-orders/resource';
 import { MERCHANT_GROUP } from '@credo/shared';
 
 const schema = a.schema({
+  OrderSummary: a.customType({
+    id: a.id().required(),
+    reference: a.string().required(),
+    paidAt: a.datetime().required(),
+    currency: a.string().required(),
+    totalCents: a.integer().required(),
+    testMode: a.boolean().required(),
+  }),
+  OrderPage: a.customType({
+    items: a.ref('OrderSummary').required().array().required(),
+    nextToken: a.string(),
+  }),
+  OrderLine: a.customType({
+    name: a.string().required(),
+    quantity: a.integer().required(),
+    unitCents: a.integer().required(),
+  }),
+  ShippingAddress: a.customType({
+    name: a.string().required(),
+    line1: a.string().required(),
+    line2: a.string(),
+    city: a.string().required(),
+    postalCode: a.string().required(),
+    province: a.string().required(),
+    country: a.string().required(),
+  }),
+  OrderDetails: a.customType({
+    id: a.id().required(),
+    lines: a.ref('OrderLine').required().array().required(),
+    shipping: a.ref('ShippingAddress').required(),
+    subtotalCents: a.integer().required(),
+    deliveryCents: a.integer().required(),
+    totalCents: a.integer().required(),
+    currency: a.string().required(),
+  }),
+  listMerchantOrders: a.query()
+    .arguments({ nextToken: a.string() })
+    .returns(a.ref('OrderPage'))
+    .authorization((allow) => [allow.group(MERCHANT_GROUP)])
+    .handler(a.handler.function(merchantOrders)),
+  getMerchantOrder: a.query()
+    .arguments({ id: a.id().required() })
+    .returns(a.ref('OrderDetails'))
+    .authorization((allow) => [allow.group(MERCHANT_GROUP)])
+    .handler(a.handler.function(merchantOrders)),
+
   CheckoutQuote: a.customType({
     quoteId: a.string().required(),
     subtotalCents: a.integer().required(),

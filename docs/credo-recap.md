@@ -11,7 +11,8 @@ Document consolidé à partir des notes, du code local et des validations rappor
 - À valider sur AWS : règles de routage, fichiers statiques, SEO et configuration de chaque client.
 - Parcours d’achat : panier persistant, estimation serveur et Stripe Checkout en mode test. Essai de bout en bout avec le compte de test du marchand à faire.
 - En place côté serveur : création d'une commande de test payée sur notification Stripe signée, sans doublon.
-- À développer : consultation des commandes, compte client, rebuild automatique et marketing.
+- Backoffice : consultation des commandes payées en lecture seule, réservée aux marchands.
+- À développer : suivi d’expédition, compte client, rebuild automatique et marketing.
 
 
 ## 1. Vision Produit
@@ -155,6 +156,7 @@ Pages client prévues :
 
 Pages admin prévues :
 
+- `/admin/orders` commandes payées et fiches de livraison ;
 - produits ;
 - catégories ;
 - événements promotionnels ;
@@ -332,8 +334,11 @@ L’inscription et la connexion par code SMS ne donnent aucun droit marchand. Se
 | `/admin/*` | Connexion SMS proposée | Accès refusé | Autorisé |
 | Accès direct aux modèles AppSync `Organization`, `Category`, `Product`, y compris aux brouillons | Non | Non | Oui |
 | Ajouter, remplacer ou supprimer une image S3 sous `catalog/product-images/*` | Non | Non | Oui |
+| Consulter les commandes payées et leurs adresses via AppSync | Non | Non | Oui |
 
-L’interface lit le groupe dans la session Cognito ; AppSync et IAM/S3 appliquent leurs propres autorisations. Les images du préfixe catalogue restent lisibles, même celles d’un brouillon : ne pas y déposer de visuel confidentiel. Le rôle marchand ne donne pas accès à la table privée des commandes.
+L’interface lit le groupe dans la session Cognito ; AppSync et IAM/S3 appliquent leurs propres autorisations. Les images du préfixe catalogue restent lisibles, même celles d’un brouillon : ne pas y déposer de visuel confidentiel.
+
+Le marchand n’accède pas directement à la table privée. Les requêtes AppSync `listMerchantOrders` et `getMerchantOrder` passent par une fonction limitée à `Query` et `GetItem`. L’index `OrdersByPaidAt` liste les commandes `PAID` par date décroissante, 25 par page. Seule la fiche charge l’adresse. Le webhook Stripe conserve l’exclusivité des écritures.
 
 ### Attribuer ou retirer le rôle dans la sandbox
 
@@ -413,7 +418,8 @@ Si un client a un CSV particulier : adapter client-specific. Le core ne bouge pa
 **Backoffice**
 - Bouton « Espace marchand » depuis la boutique et « Voir la boutique » au retour.
 - Menu admin distinct, rubrique active et déconnexion.
-- Tableau de bord avec accès Produits et Catégories.
+- Tableau de bord avec accès Commandes, Produits et Catégories.
+- Commandes : liste actualisable et fiche en lecture seule avec quantités, prix payés, frais et adresse de livraison.
 - Listes séparées par rubrique ; formulaires de création ouverts à la demande.
 - Auth SMS et rôle Cognito `MERCHANT` obligatoire, y compris côté données et stockage.
 
@@ -637,7 +643,7 @@ Les anciens jalons mensuels ne sont plus un calendrier d’engagement. Les repla
 4. Concevoir puis implémenter le regroupement des changements et le rebuild automatique.
 5. Pré-rendre le contenu de l’accueil pour éviter que sa sélection dépende uniquement du navigateur.
 6. Valider le paiement Stripe de test sur la boutique de démonstration, y compris les changements de prix, la rupture et l’annulation.
-7. Ajouter la consultation des commandes avec ses contrôles d'accès, puis PromotionEvent et les outils marketing.
+7. [Tester les commandes](./cart.md#tester-stripe-checkout-pour-client-a) avec un marchand et un client. Prévoir ensuite le suivi d’expédition indépendamment du statut de paiement.
 
 Le catalogue de base n’est plus à démarrer. Les prochaines étapes portent sur sa sécurité, sa publication fiable et le parcours d’achat.
 

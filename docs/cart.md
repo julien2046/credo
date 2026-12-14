@@ -84,7 +84,15 @@ Terminal 2 : après la mise à jour de `amplify_outputs.json`, lancer ou relance
 2. Après l'estimation, modifier le prix dans un autre onglet marchand. « Payer en mode test » doit demander une nouvelle estimation **sans** ouvrir Stripe. Passer le produit en rupture doit aussi empêcher le paiement.
 3. Rendre le produit disponible, refaire l'estimation et ouvrir Stripe. Comparer les lignes et le total. Annuler : retour à la boutique, panier intact.
 4. Ouvrir une **nouvelle** session et régler avec une [carte de test Stripe](https://docs.stripe.com/testing). Dans Stripe, vérifier que le webhook a reçu une réponse HTTP 200.
-5. Dans DynamoDB, ouvrir la table indiquée par `node -p "require('./amplify_outputs.json').custom.ordersTableName"`. Chercher la clé `id` correspondant à la session Stripe (`cs_test_...`). Vérifier `status = PAID`, `testMode = true`, les articles, les montants en cents et l'adresse. Renvoyer le même événement depuis Stripe : toujours une seule commande, avec la même date. Une annulation ne doit créer aucune ligne.
+5. Dans le [backoffice Commandes](http://localhost:4200/admin/orders), se connecter avec le [rôle MERCHANT de la sandbox](./credo-recap.md#16-auth-et-sécurité). Actualiser la liste : une seule nouvelle référence doit apparaître, marquée « Test », à 59,95 $ CA. L’index peut mettre quelques instants à se mettre à jour.
+6. Ouvrir la fiche : vérifier le nom et l’adresse fictifs, les 2 unités à 25 $, le sous-total de 50 $, la livraison à 9,95 $ et le total payé. Un changement de prix au catalogue après le paiement ne doit pas modifier la fiche.
+7. Dans Stripe, **renvoyer le même événement**, sans refaire le paiement. Après la réponse 200, actualiser : une seule ligne, même référence, même date. L’annulation de l’étape 3 ne doit avoir créé aucune commande.
+8. Ouvrir la même URL en navigation privée : connexion SMS requise. Un compte sans groupe doit voir « Accès réservé aux marchands », sans liste ni adresse.
+
+Pour diagnostiquer un écart dans DynamoDB, ouvrir la table indiquée par
+`node -p "require('./amplify_outputs.json').custom.ordersTableName"` et chercher
+la clé `id` correspondant à la session Stripe (`cs_test_...`), et non la référence
+courte affichée dans le backoffice. Vérifier `status = PAID` et `testMode = true`.
 
 Le serveur vérifie la [signature Stripe](https://docs.stripe.com/webhooks/signature)
 sur le corps brut, puis relit la session payée, ses articles et son paiement chez
@@ -105,9 +113,10 @@ Le navigateur utilise les opérations AppSync `quoteCheckout` et
 Les tentatives répétées d'une même validation utilisent une
 [clé d'idempotence Stripe](https://docs.stripe.com/api/idempotent_requests).
 
-**Limites :** test uniquement, pas de réservation de stock, de taxes, d'écran
-de suivi ni de traitement des remboursements. La table n'est accessible ni en
-lecture ni en écriture via le navigateur. Le retour depuis Stripe n'est pas
+**Limites :** test uniquement, pas de réservation de stock, de taxes, de suivi
+d’expédition ni de traitement des remboursements. La table est privée. Seul le
+webhook écrit les commandes ; le backoffice utilise deux requêtes AppSync
+en lecture seule réservées au groupe `MERCHANT`. Le retour depuis Stripe n'est pas
 une preuve de paiement et ne vide pas le panier. Avant la vente réelle :
 valider en sandbox les [droits marchands](./credo-recap.md#16-auth-et-sécurité), limiter les tentatives,
 valider zone/tarifs/taxes et définir la conservation des données de commande.

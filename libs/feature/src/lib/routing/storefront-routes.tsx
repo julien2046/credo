@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { Link, Outlet, Route, useParams } from 'react-router';
 import type { StorefrontDeliveryConfig, StorefrontTheme } from '@credo/shared';
 import { AdminCatalog } from '../admin/admin-catalog';
+import { AdminOrders } from '../admin/orders/admin-orders';
 import { CartPage } from '../cart/cart-page';
 import { CheckoutReturn, DeliveryPage } from '../checkout/delivery-page';
 import { getDeliveryFeeCents } from '../checkout/delivery-estimate';
@@ -72,9 +73,10 @@ export function renderStorefrontRoutes({
         <Route index element={
             <Stack spacing={3}>
               <Typography component="h1" variant="h4">Tableau de bord</Typography>
-              <Typography variant="h6" component="h2">Catalogue</Typography>
+              <Typography variant="h6" component="h2">Boutique</Typography>
               <Stack divider={<Divider />} sx={{ borderBlock: 1, borderColor: 'divider' }}>
                 {[
+                  ['/admin/orders', 'Commandes', 'Paiements reçus et adresses de livraison'],
                   ['/admin/products', 'Produits', 'Prix, stocks et publication'],
                   ['/admin/categories', 'Catégories', 'Organisation du catalogue'],
                 ].map(([to, label, detail]) => (
@@ -83,12 +85,13 @@ export function renderStorefrontRoutes({
                       <Typography fontWeight={600}>{label}</Typography>
                       <Typography variant="body2" color="text.secondary">{detail}</Typography>
                     </Box>
-                    <Button component={Link} to={to} aria-label={'Gérer : ' + label}>Gérer</Button>
+                    <Button component={Link} to={to} aria-label={'Ouvrir : ' + label}>Ouvrir</Button>
                   </Box>
                 ))}
               </Stack>
             </Stack>
         } />
+        <Route path="orders" element={<AdminOrders />} />
         <Route path="products" element={<AdminCatalog key="products" section="products" theme={theme} currency={currency} />} />
         <Route path="categories" element={<AdminCatalog key="categories" section="categories" theme={theme} currency={currency} />} />
         <Route path="promos" element={<RoutePlaceholder title="Admin Promos" details="Gestion des promotions" theme={theme} />} />

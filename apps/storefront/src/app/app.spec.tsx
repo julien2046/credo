@@ -26,6 +26,7 @@ const catalog = vi.hoisted(() => ({
   pay: vi.fn(),
 }));
 const fetchSession = vi.hoisted(() => vi.fn());
+const orders = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn() }));
 const sessionWithGroups = (groups: unknown, sub = 'merchant') => ({
   tokens: { accessToken: { payload: { sub, 'cognito:groups': groups } } },
 });
@@ -34,6 +35,8 @@ vi.mock('aws-amplify/data', () => ({
   generateClient: () => ({
     mutations: { startTestCheckout: catalog.pay },
     queries: {
+      listMerchantOrders: orders.list,
+      getMerchantOrder: orders.get,
       listPublicCategoryPage: catalog.categories,
       listPublicProductPage: catalog.products,
       quoteCheckout: catalog.quote,
@@ -115,6 +118,8 @@ function renderRoute(path: string) {
 
 beforeEach(() => {
   localStorage.clear();
+  orders.list.mockReset();
+  orders.get.mockReset();
   fetchSession.mockReset().mockResolvedValue(sessionWithGroups(undefined));
   catalog.organizations.mockReset().mockResolvedValue({ data: [] });
   catalog.quote.mockReset().mockResolvedValue({ data: {
@@ -405,12 +410,14 @@ describe('App', () => {
     ).toBeTruthy();
   });
 
-  it.each(['/admin', '/admin/products', '/admin/categories', '/admin/promos', '/admin/newsletters', '/admin/unknown'])(
+  it.each(['/admin', '/admin/orders', '/admin/products', '/admin/categories', '/admin/promos', '/admin/newsletters', '/admin/unknown'])(
     'denies a signed-in account without a group at %s before loading merchant data', async path => {
       renderRoute(path);
       expect(await screen.findByRole('heading', { name: 'Accès réservé aux marchands' })).toBeTruthy();
       expect(screen.queryByRole('navigation', { name: 'Administration' })).toBeNull();
       expect(catalog.organizations).not.toHaveBeenCalled();
+      expect(orders.list).not.toHaveBeenCalled();
+      expect(orders.get).not.toHaveBeenCalled();
       fireEvent.click(screen.getByRole('link', { name: 'Voir la boutique' }));
       expect(await screen.findByRole('heading', { name: 'La sélection' })).toBeTruthy();
       expect(screen.queryByRole('link', { name: 'Espace marchand' })).toBeNull();
@@ -493,5 +500,79 @@ describe('App', () => {
     expect(await screen.findByRole('heading', { name: 'Panier' })).toBeTruthy();
     await act(() => router.navigate('/unknown'));
     expect(await screen.findByRole('heading', { name: '404' })).toBeTruthy();
+  });
+});
+
+describe('Merchant orders', () => {
+  const order = {
+    id: 'cs_test_one', reference: 'ABCD12345678', paidAt: '2026-11-27T19:20:00Z',
+    totalCents: 5995, currency: 'CAD', testMode: true,
+  };
+  const second = { ...order, id: 'cs_test_two', reference: '999922223333' };
+  const details = {
+    id: order.id, totalCents: 5995, subtotalCents: 5000, deliveryCents: 995, currency: 'CAD',
+    lines: [{ name: 'Lampe', quantity: 2, unitCents: 2500 }],
+    shipping: {
+      name: 'Camille Test', line1: '10 rue Test', line2: 'Appartement 10',
+      city: 'Montréal', province: 'QC', postalCode: 'H2X1Y4', country: 'CA',
+    },
+  };
+  beforeEach(() => {
+    fetchSession.mockResolvedValue(sessionWithGroups(['MERCHANT']));
+    orders.list.mockResolvedValue({ data: { items: [order], nextToken: null } });
+    orders.get.mockResolvedValue({ data: details });
+  });
+
+  it('loads the shipping address only inside the selected order and never saves it in the cart or URL', async () => {
+    const router = renderRoute('/admin');
+    fireEvent.click(await screen.findByRole('link', { name: 'Commandes' }));
+    const row = await screen.findByRole('button', { name: /ABCD12345678/ });
+    expect(orders.list).toHaveBeenCalledWith({ nextToken: null }, { authMode: 'userPool' });
+    expect(orders.get).not.toHaveBeenCalled();
+    expect(row.textContent).toContain('59,95');
+    expect(row.textContent).toContain('Test');
+    fireEvent.click(row);
+    const dialog = within(await screen.findByRole('dialog', { name: /ABCD12345678/ }));
+    expect(await dialog.findByText('Lampe')).toBeTruthy();
+    expect(orders.get).toHaveBeenCalledWith({ id: order.id }, { authMode: 'userPool' });
+    expect(dialog.getByText(/2 × 25,00/)).toBeTruthy();
+    expect(dialog.getByText(/^9,95/)).toBeTruthy();
+    expect(dialog.getByText(/59,95/)).toBeTruthy();
+    expect(dialog.getByText('Camille Test')).toBeTruthy();
+    expect(dialog.getByText(/Appartement 10/)).toBeTruthy();
+    expect(router.state.location).toMatchObject({ pathname: '/admin/orders', search: '', hash: '' });
+    expect(JSON.stringify(localStorage)).not.toContain('Camille Test');
+    fireEvent.click(dialog.getByRole('button', { name: 'Fermer la commande' }));
+    expect(screen.queryByText('Camille Test')).toBeNull();
+    expect(orders.list).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers from an empty list and a failed page without losing or duplicating rows', async () => {
+    orders.list.mockResolvedValueOnce({ data: { items: [], nextToken: null } })
+      .mockResolvedValueOnce({ data: { items: [order], nextToken: 'cursor' } })
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce({ data: { items: [order, second], nextToken: null } });
+    renderRoute('/admin/orders');
+    expect(await screen.findByText('Aucune commande payée pour le moment.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Actualiser les commandes' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Afficher plus de commandes' }));
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.getByText('#ABCD12345678')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Réessayer' }));
+    expect(await screen.findByText('#999922223333')).toBeTruthy();
+    expect(screen.getAllByText('#ABCD12345678')).toHaveLength(1);
+    expect(orders.list).toHaveBeenLastCalledWith({ nextToken: 'cursor' }, { authMode: 'userPool' });
+    expect(screen.queryByText('Afficher plus de commandes')).toBeNull();
+  });
+
+  it('never displays an errored or missing order as a valid delivery', async () => {
+    orders.get.mockResolvedValueOnce({ data: details, errors: [{ message: 'Denied' }] })
+      .mockResolvedValueOnce({ data: null });
+    renderRoute('/admin/orders');
+    fireEvent.click(await screen.findByRole('button', { name: /ABCD12345678/ }));
+    expect(await screen.findByText('Impossible de charger la commande.')).toBeTruthy();
+    expect(screen.queryByText('Camille Test')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Réessayer' }));
+    expect(await screen.findByText('Commande introuvable.')).toBeTruthy();
   });
 });

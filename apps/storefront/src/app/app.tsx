@@ -205,6 +205,7 @@ export function App({
           {isAdminRoute && auth.isMerchant && (
             <Stack component="nav" aria-label="Administration" direction="row" flexWrap="wrap" sx={{ py: 1, gap: 0.5, borderBottom: 1, borderColor: 'divider', '& .active': { bgcolor: 'action.selected', color: 'text.primary' } }}>
               <Button component={NavLink} end to="/admin">Tableau de bord</Button>
+              <Button component={NavLink} end to="/admin/orders">Commandes</Button>
               <Button component={NavLink} end to="/admin/products">Produits</Button>
               <Button component={NavLink} end to="/admin/categories">Catégories</Button>
               <Button component={NavLink} end to="/admin/promos">Promotions</Button>
