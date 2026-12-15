@@ -4,6 +4,7 @@ import { ArrowLeft, CreditCard } from 'lucide-react';
 import { Link } from 'react-router';
 import { formatPrice } from '@credo/shared';
 import { useCart } from '../cart/cart-provider';
+import { checkoutCart } from '../cart/cart-state';
 import { DeliveryForm } from './delivery-form';
 import { useTestCheckout } from './use-test-checkout';
 
@@ -15,9 +16,7 @@ export function DeliveryPage({ feeCents }: { feeCents: number | null }) {
     if (ready && hasItems && feeCents !== null) void refresh();
   }, [ready, hasItems, feeCents, refresh]);
 
-  const cart = JSON.stringify(
-    items.map(({ id, quantity }) => ({ id, quantity }))
-  );
+  const cart = checkoutCart(items);
 
   return (
     <Stack spacing={3}>
@@ -154,20 +153,3 @@ function DeliveryCheckout({
   );
 }
 
-export function CheckoutReturn({ cancelled }: { cancelled: boolean }) {
-  return (
-    <Stack spacing={2} alignItems="flex-start">
-      <Typography variant="h4" component="h1">
-        {cancelled ? 'Paiement interrompu' : 'Retour de Stripe'}
-      </Typography>
-      <Typography>
-        {cancelled
-          ? 'Votre panier est conservé.'
-          : 'Si votre paiement test a abouti, votre commande sera enregistrée sur confirmation de Stripe. Votre panier est conservé.'}
-      </Typography>
-      <Button component={Link} to="/cart" startIcon={<ArrowLeft size={18} />}>
-        Retour au panier
-      </Button>
-    </Stack>
-  );
-}

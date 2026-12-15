@@ -14,21 +14,25 @@ import {
 import { alpha } from '@mui/material/styles';
 import { X } from 'lucide-react';
 import type { OrderDetails, OrderSummary } from '@credo/platform-amplify';
-import { formatPrice } from '@credo/shared';
+import { formatPrice, type FulfillmentStatus } from '@credo/shared';
+import { FulfillmentActions } from './fulfillment-actions';
+import { OrderProgress } from '../../orders/order-progress';
 import { useMerchantOrder } from './use-merchant-orders';
 
 export function OrderDialog({
   order,
+  onStatus,
   onClose,
 }: {
   order: OrderSummary;
+  onStatus: (id: string, status: FulfillmentStatus) => void;
   onClose: () => void;
 }) {
-  const { details, phase, retry } = useMerchantOrder(order.id);
+  const { details, phase, retry, advance, saving, saveError } = useMerchantOrder(order.id, onStatus);
   return (
     <Dialog
       open
-      onClose={onClose}
+      onClose={saving ? undefined : onClose}
       aria-labelledby="order-heading"
       fullWidth
       maxWidth="sm"
@@ -62,7 +66,7 @@ export function OrderDialog({
           Commande #{order.reference}
         </DialogTitle>
         <Tooltip title="Fermer">
-          <IconButton aria-label="Fermer la commande" onClick={onClose}>
+          <IconButton aria-label="Fermer la commande" disabled={saving} onClick={onClose}>
             <X size={20} />
           </IconButton>
         </Tooltip>
@@ -88,13 +92,17 @@ export function OrderDialog({
         )}
         {details && (
           <Stack spacing={2} sx={{ overflowWrap: 'anywhere' }}>
-            <Typography variant="body2" color="text.secondary">
-              {order.testMode ? 'Paiement test' : 'Paiement'} du{' '}
-              {new Date(order.paidAt).toLocaleString('fr-CA', {
-                dateStyle: 'long',
-                timeStyle: 'short',
-              })}
-            </Typography>
+            {order.testMode && <Typography variant="body2" color="text.secondary">Paiement test</Typography>}
+            <OrderProgress state={details.fulfillment} paidAt={order.paidAt} />
+            {saveError ? (
+              <Alert severity="warning" action={<Button color="inherit" onClick={retry}>Actualiser</Button>}>
+                {saveError}
+              </Alert>
+            ) : (
+              <FulfillmentActions key={details.fulfillment.fulfillmentStatus}
+                status={details.fulfillment.fulfillmentStatus} saving={saving} onAdvance={advance} />
+            )}
+            <Divider />
             <OrderItems details={details} />
             <Divider />
             <Box>

@@ -22,7 +22,7 @@ const session = {
   amount_total: 5995,
   currency: 'cad',
   customer_email: 'test@example.org',
-  metadata: { credoScope: scope, quoteId: 'demo' },
+  metadata: { credoScope: scope, quoteId: 'demo', receiptToken: 'd9e1aed8-f025-48fe-882c-46f10b48baa0' },
   payment_intent: {
     id: 'pi_demo',
     status: 'succeeded',
@@ -129,6 +129,7 @@ test('creates one complete test order from a signed paid session, independently 
     ['PAID', 'CAD', 5000, 995, 5995, true]
   );
   assert.equal(order.email, session.customer_email);
+  assert.equal(order.receiptToken, session.metadata.receiptToken);
   assert.deepEqual(order.shipping, session.payment_intent.shipping);
   assert.equal(order.paymentIntentId, 'pi_demo');
   for (const event of [

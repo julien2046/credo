@@ -12,7 +12,7 @@ import {
 } from '@mui/material';
 import { ChevronRight, RefreshCw } from 'lucide-react';
 import type { OrderSummary } from '@credo/platform-amplify';
-import { formatPrice } from '@credo/shared';
+import { formatPrice, fulfillmentLabels } from '@credo/shared';
 import { OrderDialog } from './order-dialog';
 import { useMerchantOrders } from './use-merchant-orders';
 
@@ -24,7 +24,7 @@ const grid = {
   display: 'grid',
   gridTemplateColumns: {
     xs: 'minmax(0, 1fr) auto 18px',
-    sm: 'minmax(0, 1fr) minmax(0, 1fr) 120px 18px',
+    md: 'minmax(0, 1fr) minmax(0, 1fr) 150px 120px 18px',
   },
   alignItems: 'center',
   columnGap: { xs: 1, sm: 2 },
@@ -33,7 +33,7 @@ const grid = {
 };
 
 export function AdminOrders() {
-  const { orders, phase, refresh, retry, hasMore, loadMore } =
+  const { orders, phase, refresh, retry, hasMore, loadMore, onStatus } =
     useMerchantOrders();
   const [selected, setSelected] = useState<OrderSummary | null>(null);
   return (
@@ -64,13 +64,14 @@ export function AdminOrders() {
           <Box
             sx={{
               ...grid,
-              display: { xs: 'none', sm: 'grid' },
+              display: { xs: 'none', md: 'grid' },
               color: 'text.secondary',
               pb: 1,
             }}
           >
             <Typography variant="body2">Référence</Typography>
             <Typography variant="body2">Date du paiement</Typography>
+            <Typography variant="body2">Préparation</Typography>
             <Typography variant="body2" align="right">Montant payé</Typography>
           </Box>
           <Box
@@ -119,10 +120,16 @@ export function AdminOrders() {
                     dateTime={order.paidAt}
                     variant="body2"
                     color="text.secondary"
-                    sx={{ gridArea: { xs: '2 / 1 / 3 / 3', sm: 'auto' } }}
+                    sx={{ gridArea: { xs: '2 / 1 / 3 / 3', md: 'auto' } }}
                   >
                     {paymentDate.format(new Date(order.paidAt))}
                   </Typography>
+                  <Chip component="span" size="small" variant="outlined"
+                    label={fulfillmentLabels[order.fulfillmentStatus]}
+                    color={order.fulfillmentStatus === 'DELIVERED' ? 'success'
+                      : order.fulfillmentStatus === 'CANCELLED' ? 'error' : 'default'}
+                    sx={{ justifySelf: 'start', gridArea: { xs: '3 / 1 / 4 / 3', md: 'auto' } }}
+                  />
                   <Typography
                     component="span"
                     fontWeight={600}
@@ -169,6 +176,7 @@ export function AdminOrders() {
         <OrderDialog
           key={selected.id}
           order={selected}
+          onStatus={onStatus}
           onClose={() => setSelected(null)}
         />
       )}

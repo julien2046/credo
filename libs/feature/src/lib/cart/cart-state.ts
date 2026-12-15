@@ -13,6 +13,10 @@ export type CartItem = {
 
 export const MAX_QUANTITY = 99;
 
+export function checkoutCart(items: CartItem[]) {
+  return JSON.stringify(items.map(({ id, quantity }) => ({ id, quantity })));
+}
+
 export function readCart(raw: string | null, currency: string): CartItem[] {
   try {
     const value: unknown = JSON.parse(raw ?? '[]');

@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { listPublicProducts } from '@credo/data-access';
 import { getDataClient } from '@credo/platform-amplify';
 import type { StorefrontProductContent } from '../routing/storefront-content';
-import { addCartItem, cartTotal, MAX_QUANTITY, readCart, reconcileCart, type CartItem } from './cart-state';
+import { addCartItem, cartTotal, checkoutCart, MAX_QUANTITY, readCart, reconcileCart, type CartItem } from './cart-state';
 
 type CartContextValue = {
   items: CartItem[];
@@ -17,6 +17,8 @@ type CartContextValue = {
   add: (product: StorefrontProductContent) => boolean;
   setQuantity: (id: string, quantity: number) => void;
   remove: (id: string) => void;
+  rememberCheckout: (token: string, cart: string) => void;
+  confirmCheckout: (token: string) => void;
 };
 const CartContext = createContext<CartContextValue | null>(null);
 
@@ -24,6 +26,7 @@ export function CartProvider({ clientId, currency, children }: {
   clientId: string; currency: string; children: ReactNode;
 }) {
   const key = 'credo:cart:v1:' + clientId;
+  const checkoutKey = 'credo:checkout:v1:' + clientId;
   const [items, setItems] = useState<CartItem[]>([]);
   const [ready, setReady] = useState(false);
   const [storageError, setStorageError] = useState(false);
@@ -54,6 +57,28 @@ export function CartProvider({ clientId, currency, children }: {
     catch { setStorageError(true); }
   }, [items, key, ready]);
 
+  function rememberCheckout(token: string, cart: string) {
+    try {
+      sessionStorage.setItem(checkoutKey, JSON.stringify({ token, cart }));
+    } catch {
+      // Storage may be unavailable. Payment still works, but keep the cart.
+    }
+  }
+
+  const confirmCheckout = useCallback((token: string) => {
+    try {
+      const pending = JSON.parse(sessionStorage.getItem(checkoutKey) ?? 'null');
+      if (!pending || pending.token !== token) return;
+      // Consume once, even when the cart was changed in another tab.
+      sessionStorage.removeItem(checkoutKey);
+      const stored = readCart(localStorage.getItem(key), currency);
+      if (checkoutCart(stored) !== pending.cart) return;
+      setItems(current => checkoutCart(current) === pending.cart ? [] : current);
+    } catch {
+      setStorageError(true);
+    }
+  }, [checkoutKey, key, currency]);
+
   function add(product: StorefrontProductContent) {
     if (!ready || !product.inStock || product.currency !== currency ||
       !Number.isFinite(product.price) || product.price < 0 ||
@@ -70,6 +95,8 @@ export function CartProvider({ clientId, currency, children }: {
       items.every(item => item.availability === 'available'),
     count: items.reduce((count, item) => count + item.quantity, 0),
     add,
+    rememberCheckout,
+    confirmCheckout,
     setQuantity: (id, quantity) => {
       if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_QUANTITY) return;
       setItems(previous => previous.map(item => item.id === id &&

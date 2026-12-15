@@ -29,6 +29,8 @@ export function orderRepository(table: string) {
             Item: {
               id: { S: order.id },
               status: { S: order.status },
+              fulfillmentStatus: { S: 'UNFULFILLED' },
+              ...(order.receiptToken && { receiptToken: { S: order.receiptToken } }),
               testMode: { BOOL: order.testMode },
               currency: { S: order.currency },
               paidAt: { S: order.paidAt },

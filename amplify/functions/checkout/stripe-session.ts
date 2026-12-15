@@ -33,10 +33,11 @@ export function sessionRequest(
     locale: 'fr-CA',
     automatic_tax: { enabled: false },
     adaptive_pricing: { enabled: false },
-    success_url: origin + '/checkout/retour',
+    // The browser sends the fragment only to the storefront, not to the hosting server.
+    success_url: origin + '/checkout/retour?session_id={CHECKOUT_SESSION_ID}#token=' + attempt,
     cancel_url: origin + '/checkout/annule',
     customer_email: d.email,
-    metadata: { quoteId: quote.quoteId, credoScope: scope },
+    metadata: { quoteId: quote.quoteId, credoScope: scope, receiptToken: attempt },
     payment_intent_data: {
       shipping: {
         name: d.name,

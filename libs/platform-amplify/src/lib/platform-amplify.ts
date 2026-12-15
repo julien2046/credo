@@ -1,4 +1,5 @@
 import { Amplify } from 'aws-amplify';
+import type { Fulfillment, FulfillmentStatus } from '@credo/shared';
 import { generateClient } from 'aws-amplify/data';
 import { getUrl, uploadData } from 'aws-amplify/storage';
 
@@ -124,6 +125,7 @@ export type CheckoutQuote = {
 };
 
 export type OrderSummary = {
+  fulfillmentStatus: FulfillmentStatus;
   id: string;
   reference: string;
   paidAt: string;
@@ -133,6 +135,7 @@ export type OrderSummary = {
 };
 
 export type OrderDetails = {
+  fulfillment: Fulfillment;
   id: string;
   currency: string;
   subtotalCents: number;
@@ -150,13 +153,33 @@ export type OrderDetails = {
   };
 };
 
+export type OrderReceipt = Omit<OrderSummary, 'id' | 'fulfillmentStatus'> & {
+  fulfillment: Fulfillment;
+};
+
+export type FulfillmentUpdate = {
+  id: string;
+  expected: FulfillmentStatus;
+  target: FulfillmentStatus;
+  carrier?: string;
+  trackingNumber?: string;
+};
+
 export type DataClient = {
   mutations: {
+    updateOrderFulfillment: (
+      input: FulfillmentUpdate,
+      options: { authMode: 'userPool' }
+    ) => CreateResult<Fulfillment>;
     startTestCheckout: (input: {
       cart: string; delivery: string; quoteId: string; attemptId: string;
     }, options: QueryOptions) => CreateResult<string>;
   };
   queries: {
+    getOrderReceipt: (
+      input: { id: string; token: string },
+      options: { authMode: 'apiKey' }
+    ) => CreateResult<OrderReceipt>;
     listMerchantOrders: (
       input: { nextToken: string | null },
       options: { authMode: 'userPool' }

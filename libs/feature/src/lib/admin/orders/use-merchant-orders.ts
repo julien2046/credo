@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import type { FulfillmentStatus } from '@credo/shared';
 import {
   getDataClient,
   type OrderDetails,
   type OrderSummary,
+  type FulfillmentUpdate,
 } from '@credo/platform-amplify';
 
 const merchantAuth = { authMode: 'userPool' } as const;
@@ -51,8 +53,13 @@ export function useMerchantOrders() {
     setRequest({ nextToken: token });
   }
 
+  const onStatus = useCallback((id: string, fulfillmentStatus: FulfillmentStatus) => {
+    setOrders(items => items.map(item => item.id === id ? { ...item, fulfillmentStatus } : item));
+  }, []);
+
   return {
     orders,
+    onStatus,
     phase,
     hasMore: !!nextToken,
     refresh: () => loadPage(null),
@@ -61,9 +68,11 @@ export function useMerchantOrders() {
   };
 }
 
-export function useMerchantOrder(id: string) {
+export function useMerchantOrder(id: string, onStatus: (id: string, status: FulfillmentStatus) => void) {
   const [attempt, setAttempt] = useState(0);
   const [details, setDetails] = useState<OrderDetails | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const [phase, setPhase] = useState<'loading' | 'ready' | 'missing' | 'error'>(
     'loading'
   );
@@ -80,6 +89,7 @@ export function useMerchantOrder(id: string) {
         if (errors?.length || (data && data.id !== id))
           throw new Error('ORDER_UNAVAILABLE');
         setDetails(data ?? null);
+        if (data) onStatus(id, data.fulfillment.fulfillmentStatus);
         setPhase(data ? 'ready' : 'missing');
       } catch {
         if (active) setPhase('error');
@@ -89,12 +99,37 @@ export function useMerchantOrder(id: string) {
     return () => {
       active = false;
     };
-  }, [id, attempt]);
+  }, [id, attempt, onStatus]);
+
+  async function advance(change: Omit<FulfillmentUpdate, 'id' | 'expected'>) {
+    if (!details || saving) return;
+    setSaving(true);
+    setSaveError('');
+    try {
+      const { data, errors } = await getDataClient().mutations.updateOrderFulfillment({
+        id, expected: details.fulfillment.fulfillmentStatus, ...change,
+      }, merchantAuth);
+      if (errors?.length || !data) throw new Error(errors?.[0]?.message);
+      setDetails({ ...details, fulfillment: data });
+      onStatus(id, data.fulfillmentStatus);
+    } catch (error) {
+      setSaveError(error instanceof Error && error.message.includes('ORDER_CHANGED')
+        ? 'La commande a changé. Actualisez la fiche.'
+        : 'Mise à jour non confirmée. Vérifiez la commande avant de réessayer.');
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return {
     details,
     phase,
+    saving,
+    saveError,
+    advance,
     retry: () => {
+      setSaveError('');
+      setDetails(null);
       setPhase('loading');
       setAttempt((value) => value + 1);
     },

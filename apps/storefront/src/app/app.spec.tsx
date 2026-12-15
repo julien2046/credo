@@ -26,15 +26,16 @@ const catalog = vi.hoisted(() => ({
   pay: vi.fn(),
 }));
 const fetchSession = vi.hoisted(() => vi.fn());
-const orders = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn() }));
+const orders = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), advance: vi.fn(), receipt: vi.fn() }));
 const sessionWithGroups = (groups: unknown, sub = 'merchant') => ({
   tokens: { accessToken: { payload: { sub, 'cognito:groups': groups } } },
 });
 
 vi.mock('aws-amplify/data', () => ({
   generateClient: () => ({
-    mutations: { startTestCheckout: catalog.pay },
+    mutations: { startTestCheckout: catalog.pay, updateOrderFulfillment: orders.advance },
     queries: {
+      getOrderReceipt: orders.receipt,
       listMerchantOrders: orders.list,
       getMerchantOrder: orders.get,
       listPublicCategoryPage: catalog.categories,
@@ -118,6 +119,9 @@ function renderRoute(path: string) {
 
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
+  orders.advance.mockReset();
+  orders.receipt.mockReset();
   orders.list.mockReset();
   orders.get.mockReset();
   fetchSession.mockReset().mockResolvedValue(sessionWithGroups(undefined));
@@ -503,13 +507,75 @@ describe('App', () => {
   });
 });
 
+describe('Order confirmation', () => {
+  const token = 'f880d4ba-92b5-4df6-a6c4-258430871ac4';
+  const url = '/checkout/retour?session_id=cs_test_one#token=' + token;
+  const key = 'credo:cart:v1:client-a';
+  const checkoutKey = 'credo:checkout:v1:client-a';
+  const cart = [{ id: 'p1', title: 'Lampe', slug: 'lampe', quantity: 2, currency: 'CAD', price: 25 }];
+  const confirmation = {
+    reference: 'ABCD12345678', paidAt: '2026-11-27T19:20:00Z', currency: 'CAD', totalCents: 5995,
+    testMode: true, fulfillment: { fulfillmentStatus: 'UNFULFILLED' },
+  };
+  beforeEach(() => {
+    localStorage.setItem(key, JSON.stringify(cart));
+    sessionStorage.setItem(checkoutKey, JSON.stringify({
+      token, cart: JSON.stringify([{ id: 'p1', quantity: 2 }]),
+    }));
+    orders.receipt.mockResolvedValue({ data: confirmation });
+  });
+
+  it('waits for the webhook, clears the matching cart once and can refresh the tracking link', async () => {
+    orders.receipt.mockResolvedValueOnce({ data: null });
+    renderRoute(url);
+    await screen.findByText('Vérification du paiement en cours…');
+    expect(JSON.parse(localStorage.getItem(key) ?? '[]')).toHaveLength(1);
+    expect(await screen.findByText('Commande #ABCD12345678', {}, { timeout: 4000 })).toBeTruthy();
+    expect(orders.receipt).toHaveBeenCalledWith({ id: 'cs_test_one', token }, { authMode: 'apiKey' });
+    await waitFor(() => expect(localStorage.getItem(key)).toBe('[]'));
+    expect(sessionStorage.getItem(checkoutKey)).toBeNull();
+    localStorage.setItem(key, JSON.stringify(cart));
+    orders.receipt.mockResolvedValueOnce({ data: { ...confirmation, fulfillment: {
+      fulfillmentStatus: 'SHIPPED', carrier: 'Transport Test', trackingNumber: 'AB-123',
+      preparingAt: '2026-11-28T19:20:00Z', shippedAt: '2026-11-29T19:20:00Z',
+    } } });
+    fireEvent.click(screen.getByRole('button', { name: 'Actualiser le suivi' }));
+    expect(await screen.findByText('AB-123')).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem(key) ?? '[]')).toHaveLength(1);
+  });
+
+  it('retains a modified cart and ignores a receipt with GraphQL errors', async () => {
+    localStorage.setItem(key, JSON.stringify([{ ...cart[0], quantity: 3 }]));
+    orders.receipt.mockResolvedValueOnce({ data: confirmation, errors: [{ message: 'offline' }] });
+    renderRoute(url);
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.queryByText(/ABCD12345678/)).toBeNull();
+    expect(sessionStorage.getItem(checkoutKey)).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Vérifier à nouveau' }));
+    expect(await screen.findByText('Commande #ABCD12345678')).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem(key) ?? '[]')[0].quantity).toBe(3);
+  });
+
+  it('does not consume the cart for another attempt or cancellation', async () => {
+    const router = renderRoute('/checkout/annule?session_id=cs_test_one#token=' + token);
+    await screen.findByText('Votre panier est conservé.');
+    expect(orders.receipt).not.toHaveBeenCalled();
+    await act(() => router.navigate(url.replace(token, 'f880d4ba-92b5-4df6-a6c4-258430871ac5')));
+    await screen.findByText('Commande #ABCD12345678');
+    expect(sessionStorage.getItem(checkoutKey)).not.toBeNull();
+    expect(JSON.parse(localStorage.getItem(key) ?? '[]')).toHaveLength(1);
+  });
+});
+
 describe('Merchant orders', () => {
   const order = {
     id: 'cs_test_one', reference: 'ABCD12345678', paidAt: '2026-11-27T19:20:00Z',
+    fulfillmentStatus: 'UNFULFILLED',
     totalCents: 5995, currency: 'CAD', testMode: true,
   };
   const second = { ...order, id: 'cs_test_two', reference: '999922223333' };
   const details = {
+    fulfillment: { fulfillmentStatus: 'UNFULFILLED' },
     id: order.id, totalCents: 5995, subtotalCents: 5000, deliveryCents: 995, currency: 'CAD',
     lines: [{ name: 'Lampe', quantity: 2, unitCents: 2500 }],
     shipping: {
@@ -545,6 +611,47 @@ describe('Merchant orders', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Fermer la commande' }));
     expect(screen.queryByText('Camille Test')).toBeNull();
     expect(orders.list).toHaveBeenCalledTimes(1);
+  });
+
+  it('prepares, ships and delivers with the merchant session, preserving the paid total', async () => {
+    const preparing = { fulfillmentStatus: 'PREPARING', preparingAt: '2026-11-28T11:00:00Z' };
+    const shipped = { ...preparing, fulfillmentStatus: 'SHIPPED', shippedAt: '2026-11-29T11:00:00Z',
+      carrier: 'Test', trackingNumber: 'AB-123' };
+    orders.advance.mockResolvedValueOnce({ data: preparing }).mockResolvedValueOnce({ data: shipped })
+      .mockResolvedValueOnce({ data: { ...shipped, fulfillmentStatus: 'DELIVERED', deliveredAt: '2026-11-30T11:00:00Z' } });
+    renderRoute('/admin/orders');
+    fireEvent.click(await screen.findByRole('button', { name: /ABCD12345678/ }));
+    const dialog = within(await screen.findByRole('dialog'));
+    const click = async (name: string) => fireEvent.click(await dialog.findByRole('button', { name }));
+    await click('Commencer la préparation');
+    await click('Expédier le colis');
+    fireEvent.change(dialog.getByLabelText(/Transporteur/), { target: { value: 'Test' } });
+    fireEvent.change(dialog.getByLabelText(/Numéro de suivi/), { target: { value: 'AB-123' } });
+    await click('Confirmer l’expédition');
+    expect(orders.advance).toHaveBeenCalledWith({
+      id: order.id, expected: 'PREPARING', target: 'SHIPPED', carrier: 'Test', trackingNumber: 'AB-123',
+    }, { authMode: 'userPool' });
+    await click('Marquer comme livrée');
+    await click('Confirmer la livraison');
+    await waitFor(() => expect(dialog.queryByText('Confirmer la livraison')).toBeNull());
+    expect(dialog.getByText('AB-123')).toBeTruthy();
+    expect(dialog.getByText(/59,95/)).toBeTruthy();
+    await click('Fermer la commande');
+    expect(screen.getByText('Livrée')).toBeTruthy();
+  });
+
+  it('confirms cancellation explicitly and refreshes after a conflicting change', async () => {
+    orders.advance.mockResolvedValue({ errors: [{ message: 'ORDER_CHANGED' }] });
+    renderRoute('/admin/orders');
+    fireEvent.click(await screen.findByRole('button', { name: /ABCD12345678/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Annuler la préparation' }));
+    expect(screen.getByText(/pas remboursé automatiquement/)).toBeTruthy();
+    expect(orders.advance).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmer l’annulation' }));
+    expect(await screen.findByText(/La commande a changé/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Actualiser' }));
+    expect(await screen.findByText('Commencer la préparation')).toBeTruthy();
+    expect(orders.get).toHaveBeenCalledTimes(2);
   });
 
   it('recovers from an empty list and a failed page without losing or duplicating rows', async () => {

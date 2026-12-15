@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { getDataClient, type CheckoutQuote } from '@credo/platform-amplify';
 import type { DeliveryDetails } from './delivery-form';
+import { useCart } from '../cart/cart-provider';
 
 type Estimate = {
   quote: CheckoutQuote;
@@ -12,6 +13,7 @@ const retryQuote =
   'Le panier a changé ou un article est indisponible. Vérifiez votre panier et refaites l’estimation.';
 
 export function useTestCheckout(cart: string) {
+  const { rememberCheckout } = useCart();
   const version = useRef(0);
   const lock = useRef(false);
   const [estimate, setEstimate] = useState<Estimate | null>(null);
@@ -87,6 +89,7 @@ export function useTestCheckout(cart: string) {
       if (errors?.length || !data?.startsWith('https://checkout.stripe.com/')) {
         throw new Error(errors?.[0]?.message);
       }
+      rememberCheckout(estimate.attemptId, cart);
       window.location.assign(data);
     } catch (e) {
       if (current !== version.current) return;

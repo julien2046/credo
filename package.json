@@ -16,6 +16,7 @@
     "@aws-amplify/backend": "^1.21.1",
     "@aws-amplify/backend-cli": "^1.8.2",
     "@aws-sdk/client-dynamodb": "^3.1173.0",
+    "@aws-sdk/client-sesv2": "^3.1173.0",
     "@babel/core": "^7.14.5",
     "@babel/preset-react": "^7.14.5",
     "@eslint/js": "^9.8.0",

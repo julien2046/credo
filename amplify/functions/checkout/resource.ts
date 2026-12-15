@@ -2,7 +2,7 @@ import { defineFunction, secret } from '@aws-amplify/backend';
 import { clientConfigClientA } from '@credo/client-config-client-a';
 import { clientConfigClientB } from '@credo/client-config-client-b';
 
-const shop = [clientConfigClientA, clientConfigClientB].find(
+export const shop = [clientConfigClientA, clientConfigClientB].find(
   (config) => config.clientId === process.env.CLIENT_ID
 );
 const origin = process.env.CHECKOUT_RETURN_ORIGIN;

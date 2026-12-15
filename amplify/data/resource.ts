@@ -1,11 +1,46 @@
 import { type ClientSchema, a, defineData } from '@aws-amplify/backend';
 import { checkout } from '../functions/checkout/resource';
 import { merchantOrders } from '../functions/merchant-orders/resource';
+import { orderReceipt } from '../functions/order-receipt/resource';
 import { MERCHANT_GROUP } from '@credo/shared';
 
+const fulfillmentFields = () => ({
+  fulfillmentStatus: a.string().required(),
+  preparingAt: a.datetime(),
+  shippedAt: a.datetime(),
+  deliveredAt: a.datetime(),
+  cancelledAt: a.datetime(),
+  carrier: a.string(),
+  trackingNumber: a.string(),
+});
+
 const schema = a.schema({
+  ReceiptFulfillment: a.customType(fulfillmentFields()),
+  OrderReceipt: a.customType({
+    reference: a.string().required(),
+    paidAt: a.datetime().required(),
+    currency: a.string().required(),
+    totalCents: a.integer().required(),
+    testMode: a.boolean().required(),
+    fulfillment: a.ref('ReceiptFulfillment').required(),
+  }),
+  getOrderReceipt: a.query()
+    .arguments({ id: a.id().required(), token: a.string().required() })
+    .returns(a.ref('OrderReceipt'))
+    .authorization((allow) => [allow.publicApiKey()])
+    .handler(a.handler.function(orderReceipt)),
+  MerchantFulfillment: a.customType(fulfillmentFields()),
+  updateOrderFulfillment: a.mutation()
+    .arguments({
+      id: a.id().required(), expected: a.string().required(), target: a.string().required(),
+      carrier: a.string(), trackingNumber: a.string(),
+    })
+    .returns(a.ref('MerchantFulfillment'))
+    .authorization((allow) => [allow.group(MERCHANT_GROUP)])
+    .handler(a.handler.function(merchantOrders)),
   OrderSummary: a.customType({
     id: a.id().required(),
+    fulfillmentStatus: a.string().required(),
     reference: a.string().required(),
     paidAt: a.datetime().required(),
     currency: a.string().required(),
@@ -32,6 +67,7 @@ const schema = a.schema({
   }),
   OrderDetails: a.customType({
     id: a.id().required(),
+    fulfillment: a.ref('MerchantFulfillment').required(),
     lines: a.ref('OrderLine').required().array().required(),
     shipping: a.ref('ShippingAddress').required(),
     subtotalCents: a.integer().required(),

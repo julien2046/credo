@@ -121,6 +121,7 @@ test('builds a test session from the priced lines and validated destination; ret
   assert.deepEqual(request.params.metadata, {
     quoteId: q.quoteId,
     credoScope: 'shop',
+    receiptToken: attempt,
   });
   assert.equal(
     request.params.line_items?.at(-1)?.price_data?.product_data?.metadata?.kind,
@@ -132,7 +133,7 @@ test('builds a test session from the priced lines and validated destination; ret
   );
   assert.equal(
     request.params.success_url,
-    'http://localhost:4200/checkout/retour'
+    'http://localhost:4200/checkout/retour?session_id={CHECKOUT_SESSION_ID}#token=' + attempt
   );
   assert.deepEqual(
     request.params.line_items?.map((i) => [

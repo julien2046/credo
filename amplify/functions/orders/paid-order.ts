@@ -11,7 +11,7 @@ const sessionSchema = z.object({
   payment_status: z.literal('paid'),
   currency: cad,
   amount_total: cents,
-  metadata: z.object({ credoScope: text, quoteId: text }),
+  metadata: z.object({ credoScope: text, quoteId: text, receiptToken: z.string().uuid().optional() }),
   customer_email: z.string().email(),
   payment_intent: z.object({
     id: text,
@@ -122,6 +122,7 @@ export function paidOrder(
     testMode: true,
     currency: 'CAD',
     quoteId: session.metadata.quoteId,
+    receiptToken: session.metadata.receiptToken,
     paymentIntentId: intent.id,
     stripeEventId: eventId,
     paidAt: new Date(timestamp * 1000).toISOString(),

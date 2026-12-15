@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  BatchGetItemCommand,
+  ConditionalCheckFailedException,
   DynamoDBClient,
   GetItemCommand,
   PutItemCommand,
   QueryCommand,
+  UpdateItemCommand,
   type AttributeValue,
 } from '@aws-sdk/client-dynamodb';
 import { orderRepository } from '../orders/repository';
@@ -16,12 +19,13 @@ const identity = { groups: ['MERCHANT'] };
 const id = 'cs_test_123';
 const list = { fieldName: 'listMerchantOrders', arguments: {}, identity };
 const get = { fieldName: 'getMerchantOrder', arguments: { id }, identity };
+const advance = { fieldName: 'updateOrderFulfillment', arguments: { id, expected: 'UNFULFILLED', target: 'PREPARING' }, identity };
 
 test('requires merchant membership before either read, rejects invalid operations and cursors', async (t) => {
   const send = t.mock.method(DynamoDBClient.prototype, 'send', () =>
     assert.fail('unexpected database request')
   );
-  for (const request of [list, get]) {
+  for (const request of [list, get, advance]) {
     for (const caller of [
       undefined,
       null,
@@ -55,7 +59,11 @@ test('requires merchant membership before either read, rejects invalid operation
 test('lists only payment summaries in newest-first index order with a bounded cursor', async (t) => {
   const paidAt = '2026-11-27T18:30:00.000Z';
   const key = { id: { S: id }, status: { S: 'PAID' }, paidAt: { S: paidAt } };
-  t.mock.method(DynamoDBClient.prototype, 'send', async (cmd: QueryCommand) => {
+  t.mock.method(DynamoDBClient.prototype, 'send', async (cmd: QueryCommand | BatchGetItemCommand) => {
+    if (cmd instanceof BatchGetItemCommand) {
+      assert.deepEqual(cmd.input.RequestItems?.TestOrders.Keys, [{ id: key.id }]);
+      return { Responses: { TestOrders: [{ id: key.id }] } };
+    }
     assert.ok(cmd instanceof QueryCommand);
     assert.equal(cmd.input.TableName, 'TestOrders');
     assert.equal(cmd.input.IndexName, 'TestIndex');
@@ -88,6 +96,7 @@ test('lists only payment summaries in newest-first index order with a bounded cu
   assert.match(reference, /^[A-F0-9]{12}$/);
   assert.deepEqual(summary, {
     id,
+    fulfillmentStatus: 'UNFULFILLED',
     paidAt,
     totalCents: 5995,
     testMode: true,
@@ -128,6 +137,7 @@ test('reads the webhook snapshot, omitting contact email and payment metadata', 
     paymentIntentId: 'pi_demo',
     stripeEventId: 'evt_test',
     quoteId: 'quote',
+    receiptToken: undefined,
     email: 'test@example.org',
     lines: [{ productId: 'p1', name: 'Lampe', quantity: 2, unitCents: 2500 }],
     shipping: {
@@ -144,6 +154,8 @@ test('reads the webhook snapshot, omitting contact email and payment metadata', 
   });
   assert.deepEqual(await handler(get), {
     id,
+    fulfillment: { fulfillmentStatus: 'UNFULFILLED', preparingAt: undefined,
+      shippedAt: undefined, deliveredAt: undefined, cancelledAt: undefined, carrier: undefined, trackingNumber: undefined },
     currency: 'CAD',
     subtotalCents: 5000,
     deliveryCents: 995,
@@ -161,4 +173,43 @@ test('reads the webhook snapshot, omitting contact email and payment metadata', 
   });
   item = { ...item, status: { S: 'PENDING' } };
   assert.equal(await handler(get), null);
+});
+
+test('only allows forwards fulfillment on a paid order, with tracking at shipment', async t => {
+  const send = t.mock.method(DynamoDBClient.prototype, 'send', async (cmd: UpdateItemCommand) => {
+    assert.ok(cmd instanceof UpdateItemCommand);
+    const request = cmd.input;
+    const values = request.ExpressionAttributeValues;
+    assert.equal(request.TableName, 'TestOrders');
+    assert.equal(values?.[':paid'].S, 'PAID');
+    assert.match(request.ConditionExpression ?? '', /#payment = :paid AND .*fulfillmentStatus = :expected/);
+    assert.equal(request.ExpressionAttributeNames?.['#payment'], 'status');
+    assert.ok(!request.UpdateExpression?.includes('#payment'));
+    assert.equal(request.ConditionExpression?.includes('attribute_not_exists'), values?.[':expected'].S === 'UNFULFILLED');
+    if (values?.[':target'].S === 'SHIPPED') {
+      assert.equal(values[':carrier'].S, 'Postes Canada');
+      assert.equal(values[':number'].S, 'ABC-123');
+    }
+    return { Attributes: { fulfillmentStatus: values?.[':target'] } };
+  });
+  const transition = (expected: string, target: string, extra = {}) =>
+    handler({ ...advance, arguments: { id, expected, target, ...extra } });
+  for (const [from, to] of [['UNFULFILLED','SHIPPED'], ['PREPARING','DELIVERED'],
+    ['CANCELLED','PREPARING'], ['DELIVERED','SHIPPED'], ['SHIPPED','CANCELLED']]) {
+    await assert.rejects(transition(from, to), /INVALID_TRANSITION/);
+  }
+  await assert.rejects(transition('PREPARING','SHIPPED'), /INVALID_TRACKING/);
+  await assert.rejects(transition('PREPARING','SHIPPED', { carrier: 'A', trackingNumber: ' ' }), /INVALID_INPUT/);
+  await assert.rejects(transition('SHIPPED','DELIVERED', { status: 'REFUNDED' }), /INVALID_INPUT/);
+  assert.equal(send.mock.callCount(), 0);
+  await handler(advance);
+  await transition('PREPARING','SHIPPED', { carrier: ' Postes Canada ', trackingNumber: 'ABC-123' });
+  await transition('SHIPPED','DELIVERED');
+  await transition('UNFULFILLED','CANCELLED');
+  await transition('PREPARING','CANCELLED');
+  assert.equal(send.mock.callCount(), 5);
+  send.mock.mockImplementationOnce(async () => {
+    throw new ConditionalCheckFailedException({ message: 'conflict', $metadata: {} });
+  });
+  await assert.rejects(handler(advance), /ORDER_CHANGED/);
 });
