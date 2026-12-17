@@ -1,6 +1,6 @@
 # Credo — Synthèse Produit, Architecture Et Roadmap
 
-Mise à jour du parcours d'achat : 23 novembre 2026.
+Mise à jour du parcours d'achat : 17 décembre 2026.
 
 Document consolidé à partir des notes, du code local et des validations rapportées dans le projet. Les ressources AWS et les déploiements actuels n’ont pas été audités lors de cette mise à jour. « Réalisé » ne signifie pas « prêt pour la production ».
 
@@ -11,8 +11,9 @@ Document consolidé à partir des notes, du code local et des validations rappor
 - À valider sur AWS : règles de routage, fichiers statiques, SEO et configuration de chaque client.
 - Parcours d’achat : panier persistant, estimation serveur et Stripe Checkout en mode test. Essai de bout en bout avec le compte de test du marchand à faire.
 - En place côté serveur : création d'une commande de test payée sur notification Stripe signée, sans doublon.
-- Backoffice : consultation des commandes payées en lecture seule, réservée aux marchands.
-- À développer : suivi d’expédition, compte client, rebuild automatique et marketing.
+- Backoffice : préparation, expédition, livraison et annulation avant expédition, réservées aux marchands.
+- Acheteur : confirmation du paiement et suivi par lien privé. Courriels SES de test facultatifs.
+- À développer : compte client, rebuild automatique et marketing.
 
 
 ## 1. Vision Produit
@@ -314,15 +315,17 @@ Procédure détaillée : [Routage et SEO](storefront-routing.md).
 
 **En place dans le code :** panier persistant par boutique, quantités, contrôle du catalogue, livraison Québec et estimation côté serveur. Le paiement de démonstration utilise une Checkout Session Stripe hébergée. [Configuration et parcours de test](cart.md).
 
-Parcours cible : panier avec quantités → validation serveur des produits/prix/disponibilités → paiement Stripe → webhook signé → confirmation de la commande payée.
+Parcours de test : panier → validation serveur des prix et disponibilités → paiement Stripe → webhook signé → commande payée → préparation → expédition → livraison.
 
 Les montants sont recalculés avant la redirection. Les clés Stripe réelles sont refusées. La boutique ne calcule pas les taxes. Le webhook enregistre la commande payée dans DynamoDB ; le retour de Stripe n'est pas une preuve de paiement.
 
-Exigences : ne jamais faire confiance aux montants client, vérifier la signature du webhook, rendre le traitement idempotent pour éviter les doublons, gérer les paiements échoués ou différés. Une commande en attente peut exister avant paiement ; elle ne passe en PAID qu’après confirmation fiable.
+Une commande n’est créée qu’après confirmation du paiement. L’identifiant de session Stripe est la clé de la commande. Un nouvel envoi du même événement ne remplace pas la commande et ne réinitialise pas son suivi. Le panier correspondant est vidé une seule fois au retour, après vérification de la commande enregistrée.
+
+Le statut du paiement reste `PAID`. Le marchand fait progresser le traitement de `UNFULFILLED` à `PREPARING`, puis `SHIPPED` (transporteur et numéro obligatoires) et `DELIVERED`. Une annulation `CANCELLED` est possible avant expédition, sans remboursement automatique. La livraison est déclarée manuellement, sans intégration transporteur.
 
 Le checkout utilise AppSync ; `POST /api/stripe/webhook` utilise l'URL API Gateway du déploiement. Les futures API IA et stock devront aussi vivre côté serveur.
 
-Compte client prévu : `/account/orders`, `/account/orders/:id`, `/account/profile`. Autoriser l’accès par identité authentifiée/propriétaire. Pour une commande invitée, un email saisi seul ne suffit pas : prévoir un lien signé ou une vérification de possession.
+Le lien privé de retour donne accès au suivi sans compte via `getOrderReceipt` (session et jeton requis), sans nom, adresse ni courriel. Les [courriels de test SES](./cart.md#option-courriels-ses) sont désactivés par défaut. Le futur compte client (`/account/orders`, `/account/orders/:id`, `/account/profile`) devra restreindre les commandes à leur propriétaire.
 
 ## 16. Auth Et Sécurité
 
@@ -334,11 +337,12 @@ L’inscription et la connexion par code SMS ne donnent aucun droit marchand. Se
 | `/admin/*` | Connexion SMS proposée | Accès refusé | Autorisé |
 | Accès direct aux modèles AppSync `Organization`, `Category`, `Product`, y compris aux brouillons | Non | Non | Oui |
 | Ajouter, remplacer ou supprimer une image S3 sous `catalog/product-images/*` | Non | Non | Oui |
-| Consulter les commandes payées et leurs adresses via AppSync | Non | Non | Oui |
+| Consulter la liste, les adresses et mettre à jour le traitement via AppSync | Non | Non | Oui |
+| Suivi limité d’une commande par lien privé | Avec le lien | Avec le lien | Avec le lien |
 
 L’interface lit le groupe dans la session Cognito ; AppSync et IAM/S3 appliquent leurs propres autorisations. Les images du préfixe catalogue restent lisibles, même celles d’un brouillon : ne pas y déposer de visuel confidentiel.
 
-Le marchand n’accède pas directement à la table privée. Les requêtes AppSync `listMerchantOrders` et `getMerchantOrder` passent par une fonction limitée à `Query` et `GetItem`. L’index `OrdersByPaidAt` liste les commandes `PAID` par date décroissante, 25 par page. Seule la fiche charge l’adresse. Le webhook Stripe conserve l’exclusivité des écritures.
+Le marchand n’accède pas directement à la table privée. `listMerchantOrders` utilise l’index `OrdersByPaidAt` (25 commandes payées par page, plus récentes en premier) et relit les statuts de traitement. Seule la fiche `getMerchantOrder` charge l’adresse. La mutation `updateOrderFulfillment` exige le groupe `MERCHANT` et vérifie la transition et l’état précédent pour éviter d’écraser une modification concurrente. Le webhook Stripe est seul à créer des commandes.
 
 ### Attribuer ou retirer le rôle dans la sandbox
 
@@ -349,16 +353,16 @@ Le marchand n’accède pas directement à la table privée. Les requêtes AppSy
 ```sh
 POOL=$(node -p "require('./amplify_outputs.json').auth.user_pool_id")
 REGION=$(node -p "require('./amplify_outputs.json').auth.aws_region")
-USERNAME='remplacer-par-le-username-cognito-verifie'
-printf 'Région : %s ; pool : %s ; utilisateur : %s\n' "$REGION" "$POOL" "$USERNAME"
-aws cognito-idp admin-add-user-to-group --profile julie-credo --region "$REGION" --user-pool-id "$POOL" --username "$USERNAME" --group-name MERCHANT
+COGNITO_USERNAME='remplacer-par-le-username-cognito-verifie'
+printf 'Région : %s ; pool : %s ; utilisateur : %s\n' "$REGION" "$POOL" "$COGNITO_USERNAME"
+aws cognito-idp admin-add-user-to-group --profile julie-credo --region "$REGION" --user-pool-id "$POOL" --username "$COGNITO_USERNAME" --group-name MERCHANT
 ```
 
 4. Se déconnecter puis se reconnecter par SMS pour obtenir les nouveaux jetons. Ouvrir `/admin/products`, modifier un produit de test et ajouter une image. Dans une autre session, un compte sans groupe doit pouvoir consulter la boutique, mais voir « Accès réservé aux marchands » à la même URL.
 5. Pour retirer le rôle, utiliser les mêmes variables :
 
 ```sh
-aws cognito-idp admin-remove-user-from-group --profile julie-credo --region "$REGION" --user-pool-id "$POOL" --username "$USERNAME" --group-name MERCHANT
+aws cognito-idp admin-remove-user-from-group --profile julie-credo --region "$REGION" --user-pool-id "$POOL" --username "$COGNITO_USERNAME" --group-name MERCHANT
 ```
 
 Après retrait, vérifier le refus avec une nouvelle session. Le retrait d’un groupe ne révoque pas instantanément les jetons et identifiants temporaires S3 déjà émis : ils peuvent rester valides jusqu’à expiration.
@@ -419,12 +423,12 @@ Si un client a un CSV particulier : adapter client-specific. Le core ne bouge pa
 - Bouton « Espace marchand » depuis la boutique et « Voir la boutique » au retour.
 - Menu admin distinct, rubrique active et déconnexion.
 - Tableau de bord avec accès Commandes, Produits et Catégories.
-- Commandes : liste actualisable et fiche en lecture seule avec quantités, prix payés, frais et adresse de livraison.
+- Commandes : liste actualisable, détail des montants et de l’adresse, actions de traitement et historique daté du suivi.
 - Listes séparées par rubrique ; formulaires de création ouverts à la demande.
 - Auth SMS et rôle Cognito `MERCHANT` obligatoire, y compris côté données et stockage.
 
 **Validation**
-Le CRUD et le HTML statique ont été testés par l’utilisateur lors des étapes précédentes. Dernière validation automatisée rapportée : 51 tests storefront + 12 tests feature, lint et TypeScript réussis. Ce chiffre n’est pas un audit exhaustif du repo ni une nouvelle exécution aujourd’hui ; Cognito/S3/AWS nécessitent des tests réels.
+Le CRUD et le HTML statique ont été testés par l’utilisateur lors des étapes précédentes. Les tests locaux de commande simulent les services distants ; ils ne remplacent pas le [parcours de test dans la sandbox](./cart.md#tester-stripe-checkout-pour-client-a).
 
 ## 19. Clients Et Déploiements
 
@@ -530,8 +534,10 @@ Depuis la racine du repo, avec Node 24.
 
 **Développement : terminal 1, backend sandbox**
 ```bash
-npx ampx sandbox --profile julie-credo --identifier client-a
+CLIENT_ID=client-a npx ampx sandbox --profile julie-credo --identifier client-a
 ```
+
+Cette commande n’active pas les paiements. Pour tester les commandes ou conserver Stripe activé, utiliser à la place la [commande avec Stripe en mode test](./cart.md#3-lancer-la-sandbox).
 
 **Terminal 2, frontend**
 ```bash
@@ -619,7 +625,7 @@ Pour le MVP : commencer simple avec GA4, génération de drafts, copier/exporter
 
 1. Stabilisation : tester les écrans admin et boutique, y compris les permissions marchand/client dans la sandbox.
 2. Publication/SEO : valider l’hébergement Amplify, automatiser les rebuilds pertinents, ajouter le pré-rendu de l’accueil.
-3. Vente : panier persistant, quantités, paiement Stripe, commandes, compte client.
+3. Vente : valider le parcours de test jusqu’à la livraison, puis compléter taxes, stock, remboursements et compte client.
 4. Marketing : PromotionEvent, page promo pré-rendue, bannière, newsletter avec prévisualisation.
 5. Services complémentaires : import CSV strict, GA4 simple, drafts IA produit/newsletter/posts.
 6. Extensions : exports Ads, publication sociale assistée puis intégrations avancées selon les besoins.
@@ -643,7 +649,7 @@ Les anciens jalons mensuels ne sont plus un calendrier d’engagement. Les repla
 4. Concevoir puis implémenter le regroupement des changements et le rebuild automatique.
 5. Pré-rendre le contenu de l’accueil pour éviter que sa sélection dépende uniquement du navigateur.
 6. Valider le paiement Stripe de test sur la boutique de démonstration, y compris les changements de prix, la rupture et l’annulation.
-7. [Tester les commandes](./cart.md#tester-stripe-checkout-pour-client-a) avec un marchand et un client. Prévoir ensuite le suivi d’expédition indépendamment du statut de paiement.
+7. [Tester les commandes](./cart.md#tester-stripe-checkout-pour-client-a) avec un marchand et un acheteur jusqu’à la livraison. Renvoyer le même événement Stripe après expédition et vérifier que le suivi est conservé.
 
 Le catalogue de base n’est plus à démarrer. Les prochaines étapes portent sur sa sécurité, sa publication fiable et le parcours d’achat.
 
@@ -651,6 +657,6 @@ Le catalogue de base n’est plus à démarrer. Les prochaines étapes portent s
 
 Credo dispose maintenant d’un catalogue fonctionnel, d’une boutique avec cartes produits, d’un backoffice distinct et d’un pré-rendu natif produit/catégorie avec les fichiers SEO.
 
-La plateforme n’est pas prête à encaisser en production : validation des rôles déployés, rebuild automatique, taxes et suivi des commandes restent à traiter.
+La plateforme n’est pas prête à encaisser en production : Stripe reste en mode test. Il reste notamment à valider les rôles déployés, les commandes en sandbox, le rebuild automatique, les taxes et les remboursements.
 
 La vision reste inchangée : un produit partagé, une identité par client et des déploiements AWS séparés. Le socle catalogue est là ; il faut maintenant sécuriser l’administration et fiabiliser la mise en ligne avant d’ouvrir la vente.
