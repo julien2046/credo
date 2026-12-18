@@ -5,9 +5,11 @@ import {
   DynamoDBClient,
   GetItemCommand,
   PutItemCommand,
+  UpdateItemCommand,
   type AttributeValue,
 } from '@aws-sdk/client-dynamodb';
 import Stripe from 'stripe';
+import { handler as merchant } from '../merchant-orders/handler';
 import { handler as readReceipt } from '../order-receipt/handler';
 import { orderWebhook } from './handler';
 import { paidOrder, type PaidOrder } from './paid-order';
@@ -149,55 +151,92 @@ test('creates one complete test order from a signed paid session, independently 
   assert.equal(saved.get(session.id)?.stripeEventId, 'evt_one');
 });
 
-test('replaying a paid event after shipment preserves the original tracking link and shipment', async (t) => {
+test('a signed payment can be prepared, shipped, replayed and delivered on the same private link', async (t) => {
   const table = 'TestOrders';
   const previousTable = process.env.ORDERS_TABLE;
+  const previousIndex = process.env.ORDERS_INDEX;
   process.env.ORDERS_TABLE = table;
+  process.env.ORDERS_INDEX = 'TestIndex';
   t.after(() => {
     if (previousTable === undefined) delete process.env.ORDERS_TABLE;
     else process.env.ORDERS_TABLE = previousTable;
+    if (previousIndex === undefined) delete process.env.ORDERS_INDEX;
+    else process.env.ORDERS_INDEX = previousIndex;
   });
   let item: Record<string, AttributeValue> | undefined;
-  let writes = 0;
+  let inserts = 0;
   t.mock.method(
     DynamoDBClient.prototype,
     'send',
-    async (command: GetItemCommand | PutItemCommand) => {
+    async (command: GetItemCommand | PutItemCommand | UpdateItemCommand) => {
       assert.equal(command.input.TableName, table);
-      if (command instanceof GetItemCommand) {
-        assert.deepEqual(command.input.Key, { id: { S: session.id } });
-        return { Item: item };
+      if (command instanceof PutItemCommand) {
+        inserts++;
+        item = command.input.Item;
+        return {};
       }
-      assert.ok(command instanceof PutItemCommand);
-      writes++;
-      item = command.input.Item;
-      return {};
+      assert.deepEqual(command.input.Key, { id: { S: session.id } });
+      if (command instanceof GetItemCommand) return { Item: item };
+
+      // Only the DynamoDB transport is simulated. Use the merchant's actual write values.
+      const values = command.input.ExpressionAttributeValues;
+      const timestamp = command.input.ExpressionAttributeNames?.['#time'];
+      assert.ok(item && values && timestamp);
+      assert.deepEqual(item.status, values[':paid']);
+      assert.deepEqual(item.fulfillmentStatus, values[':expected']);
+      item.fulfillmentStatus = values[':target'];
+      item[timestamp] = values[':now'];
+      if (values[':carrier']) {
+        item.carrier = values[':carrier'];
+        item.trackingNumber = values[':number'];
+      }
+      return { Attributes: item };
     }
   );
   const handle = orderWebhook({ ...setup().deps, orders: orderRepository(table) });
   const receipt = () =>
     readReceipt({ arguments: { id: session.id, token: session.metadata.receiptToken } });
+  const advance = (expected: string, target: string, tracking = {}) =>
+    merchant({
+      fieldName: 'updateOrderFulfillment',
+      identity: { groups: ['MERCHANT'] },
+      arguments: { id: session.id, expected, target, ...tracking },
+    });
   assert.equal(await receipt(), null);
   assert.equal((await handle(signed())).statusCode, 200);
   const original = await receipt();
   assert.equal(original?.fulfillment.fulfillmentStatus, 'UNFULFILLED');
 
-  // The merchant has shipped this order before Stripe retries the notification.
-  item = {
-    ...item,
-    fulfillmentStatus: { S: 'SHIPPED' },
-    preparingAt: { S: '2026-12-17T10:00:00.000Z' },
-    shippedAt: { S: '2026-12-17T12:00:00.000Z' },
-    carrier: { S: 'Postes Canada' },
-    trackingNumber: { S: 'TEST-123' },
-  };
+  await advance('UNFULFILLED', 'PREPARING');
+  const preparing = await receipt();
+  assert.equal(preparing?.fulfillment.fulfillmentStatus, 'PREPARING');
+  assert.ok(preparing.fulfillment.preparingAt);
+  await advance('PREPARING', 'SHIPPED', {
+    carrier: 'Postes Canada',
+    trackingNumber: 'TEST-123',
+  });
   const shipped = await receipt();
   assert.equal(shipped?.reference, original?.reference);
   assert.equal(shipped?.fulfillment.fulfillmentStatus, 'SHIPPED');
+  assert.ok(shipped.fulfillment.shippedAt);
   assert.equal(shipped?.fulfillment.trackingNumber, 'TEST-123');
   assert.equal((await handle(signed())).statusCode, 200);
-  assert.equal(writes, 1);
+  assert.equal(inserts, 1);
   assert.deepEqual(await receipt(), shipped);
+  await advance('SHIPPED', 'DELIVERED');
+  const delivered = await receipt();
+  assert.ok(delivered?.fulfillment.deliveredAt);
+  assert.deepEqual(delivered, {
+    ...shipped,
+    fulfillment: {
+      ...shipped.fulfillment,
+      fulfillmentStatus: 'DELIVERED',
+      deliveredAt: delivered.fulfillment.deliveredAt,
+    },
+  });
+  assert.equal(delivered.totalCents, 5995);
+  assert.equal(delivered.fulfillment.preparingAt, preparing.fulfillment.preparingAt);
+  await assert.rejects(advance('DELIVERED', 'CANCELLED'), /INVALID_TRANSITION/);
 });
 
 test('rejects unsigned, wrong-secret, expired and altered requests before accessing data', async (t) => {

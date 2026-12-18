@@ -48,9 +48,19 @@ proviennent uniquement du catalogue et de la configuration serveur du client.
 
 Depuis la racine du dépôt, avec Node 24, utiliser uniquement la sandbox
 `client-a`, le compte Stripe **en mode test** et des données fictives.
-Si la destination Stripe et les deux secrets existent déjà pour cette sandbox,
-passer directement à [l'étape 3](#3-lancer-la-sandbox). Une sandbox recréée
-peut avoir une autre URL de webhook.
+Si la destination Stripe et les deux secrets correspondent déjà au déploiement
+actuel, passer directement à [l'étape 3](#3-lancer-la-sandbox).
+
+**Après une suppression et une recréation**, reprendre à l’étape 1, même si le
+nom `client-a` n’a pas changé. Vérifier l’URL du webhook, les secrets et le
+nouveau pool Cognito. Prévoir un nouveau compte marchand et un produit de test
+si la boutique est vide. Le catalogue, les images, les comptes et les commandes
+de l’ancienne sandbox ne sont pas importés par ces commandes.
+
+Un seul `amplify_outputs.json` est utilisé à la fois. Terminer le test de
+`client-a` avant de passer à `client-b`. Chaque sandbox doit utiliser sa propre
+destination Stripe et le secret de signature correspondant. Ne pas créer deux
+destinations actives pour la même URL.
 
 ```sh
 node -v
@@ -62,14 +72,20 @@ lancer `npm ci --include=optional` avant de démarrer les deux terminaux.
 
 ### 1. Obtenir l'adresse du webhook
 
-Arrêter un éventuel
-processus de sandbox pour ce client, puis déployer une fois le backend de test
+Arrêter un éventuel processus de sandbox pour ce client, puis déployer une fois le backend de test
 avec les paiements désactivés. Cette étape crée une URL HTTPS même sans secret :
 
 ```sh
 CLIENT_ID=client-a STRIPE_ORDERS_ENABLED=false npx ampx sandbox --profile julie-credo --identifier client-a --once
+npm run check:orders
 node -p "require('./amplify_outputs.json').custom.stripeWebhookUrl"
 ```
+
+`npm run check:orders` lit **uniquement le fichier local**. Il doit trouver le
+groupe `MERCHANT`, les opérations AppSync de paiement et de suivi, la table et
+l’URL du webhook. S’il signale des éléments manquants, vérifier que le déploiement
+est terminé et que le fichier provient de la bonne sandbox avant de poursuivre.
+Un succès ne signifie pas que les secrets sont valides ni que Stripe est activé.
 
 ### 2. Connecter Stripe
 
@@ -92,8 +108,8 @@ npx ampx sandbox secret set STRIPE_TEST_WEBHOOK_SECRET --profile julie-credo --i
 ### 3. Lancer la sandbox
 
 **Terminal 1.** Arrêter une éventuelle sandbox en cours avec Ctrl+C.
-Les courriels sont désactivés par défaut ; pour les tester, voir
-[l'option SES](#option-courriels-ses) avant cette commande.
+Pour un premier passage sans courriels, exécuter `unset ORDER_EMAIL_FROM ORDER_EMAIL_TEST_TO`.
+Pour le second passage, utiliser à la place [l'option SES](#option-courriels-ses).
 L'origine de retour Stripe doit correspondre exactement à la boutique, sans barre finale :
 
 ```sh
@@ -105,6 +121,7 @@ CLIENT_ID=client-a STRIPE_ORDERS_ENABLED=true CHECKOUT_RETURN_ORIGIN=http://loca
 destination Stripe, puis lancer ou relancer le serveur local :
 
 ```sh
+npm run check:orders
 node -p "require('./amplify_outputs.json').custom.stripeWebhookUrl"
 npm run dev:client-a
 ```
@@ -154,7 +171,8 @@ export ORDER_EMAIL_FROM='expediteur@example.org'
 export ORDER_EMAIL_TEST_TO='destinataire@example.org'
 ```
 
-Saisir exactement l’adresse `ORDER_EMAIL_TEST_TO` au checkout. Vérifier les courriels
+Relancer la commande sandbox de l’étape 3 après ces exports. Attendre la fin du déploiement.
+Pour une nouvelle commande, saisir exactement l’adresse `ORDER_EMAIL_TEST_TO` au checkout. Vérifier les courriels
 de confirmation, d’expédition et de livraison, mais aucun au passage en préparation.
 Une annulation avant expédition produit un avis distinct. Les liens localhost
 s’ouvrent sur la machine qui héberge la boutique. Pour désactiver l’envoi, arrêter la
